@@ -1,23 +1,43 @@
-def get_worksheet():
-  creds = Credentials.from_service_account_info(CREDS_JSON, scopes=SCOPES)
-  print("Email utilisé :", creds.service_account_email)
-  print("Longueur de SHEET_ID :", len(SHEET_ID))
-  print("SHEET_ID exact (entre crochets) :", f"[{SHEET_ID}]")
-  client = gspread.authorize(creds)
-  sheet = client.open_by_key(SHEET_ID.strip())
-  return sheet.worksheet("Veille_Entrante")
+import json
+import os
+from datetime import datetime
+import feedparser
+import gspread
+from google.oauth2.service_account import Credentials
 
+# Configuration depuis les GitHub Secrets
+SHEET_ID = os.environ["GOOGLE_SHEET_ID"].strip()
+CREDS_JSON = json.loads(os.environ["GOOGLE_SERVICE_ACCOUNT_JSON"])
+
+# Flux RSS à surveiller
+SOURCES = [
+    ("Quant / Finance", "https://news.google.com/rss/search?q=quantitative+finance+internship+OR+stage+quant+when:7d&hl=en-US&gl=US&ceid=US:en"),
+    ("Compétitions", "https://news.google.com/rss/search?q=kaggle+competition+finance+OR+quant+when:7d&hl=en-US&gl=US&ceid=US:en"),
+    ("Aides Étudiantes", "https://news.google.com/rss/search?q=distribution+alimentaire+étudiants+paris+OR+crous+when:7d&hl=fr&gl=FR&ceid=FR:fr"),
+]
+
+SCOPES = [
+    "https://www.googleapis.com/auth/spreadsheets",
+    "https://www.googleapis.com/auth/drive",
+]
+
+def get_worksheet():
+    creds = Credentials.from_service_account_info(CREDS_JSON, scopes=SCOPES)
+    print("Email utilisé :", creds.service_account_email)
+    print("Longueur de SHEET_ID :", len(SHEET_ID))
+    print("SHEET_ID exact (entre crochets) :", f"[{SHEET_ID}]")
+    client = gspread.authorize(creds)
+    sheet = client.open_by_key(SHEET_ID)
+    return sheet.worksheet("Veille_Entrante")
 
 def main():
     ws = get_worksheet()
     existing_values = ws.get_all_values()
-    
-    # Si l'onglet est vide, on ajoute les en-têtes
+
     if not existing_values:
         ws.append_row(["Date_Détection", "Catégorie", "Titre", "Lien", "Statut"])
         existing_links = set()
     else:
-        # Colonne D (index 3) = Lien, pour éviter les doublons
         existing_links = {row[3] for row in existing_values[1:] if len(row) > 3}
 
     today = datetime.now().strftime("%Y-%m-%d")
@@ -25,7 +45,7 @@ def main():
 
     for categorie, url in SOURCES:
         feed = feedparser.parse(url)
-        for entry in feed.entries[:5]:  # Max 5 nouveautés par source et par jour
+        for entry in feed.entries[:5]:
             link = entry.get("link", "").strip()
             title = entry.get("title", "").strip()
             if link and link not in existing_links:
@@ -40,3 +60,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
