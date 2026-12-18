@@ -23,9 +23,6 @@ SCOPES = [
 
 def get_worksheet():
     creds = Credentials.from_service_account_info(CREDS_JSON, scopes=SCOPES)
-    print("Email utilisé :", creds.service_account_email)
-    print("Longueur de SHEET_ID :", len(SHEET_ID))
-    print("SHEET_ID exact (entre crochets) :", f"[{SHEET_ID}]")
     client = gspread.authorize(creds)
     sheet = client.open_by_key(SHEET_ID)
     return sheet.worksheet("Veille_Entrante")
