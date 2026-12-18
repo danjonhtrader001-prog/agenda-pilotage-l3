@@ -1,7 +1,7 @@
 import os
 import pandas as pd
 import requests
-from datetime import datetime, timedelta
+from datetime import datetime
 
 SHEET_CSV_URL = os.environ["SHEET_CSV_URL"]
 TELEGRAM_TOKEN = os.environ["TELEGRAM_TOKEN"]
@@ -23,39 +23,52 @@ def main():
     df = df[~df["Statut"].isin(["Terminé", "Annulé"])]
 
     today = datetime.now().date()
-    in_7_days = today + timedelta(days=7)
 
     df["Date_Cible"] = pd.to_datetime(df["Date_Cible"], errors="coerce").dt.date
     df["Date_Début_Prépa"] = pd.to_datetime(df["Date_Début_Prépa"], errors="coerce").dt.date
 
-    deadlines = df[(df["Date_Cible"] >= today) & (df["Date_Cible"] <= in_7_days)]
-    prepa_start = df[(df["Date_Début_Prépa"] >= today) & (df["Date_Début_Prépa"] <= in_7_days)]
-    conflits = df[df["Conflit_Zone_Rouge"] == "CONFLIT PARTIELS"]
+    # Calcul du nombre de jours restants
+    df["Jours_Avant_Cible"] = df["Date_Cible"].apply(
+        lambda d: (d - today).days if pd.notna(d) else None
+    )
+    df["Jours_Avant_Prepa"] = df["Date_Début_Prépa"].apply(
+        lambda d: (d - today).days if pd.notna(d) else None
+    )
 
     lines = [f"<b>📅 Briefing Agenda — {today.strftime('%d/%m/%Y')}</b>\n"]
 
+    # 1. Conflits partiels
+    conflits = df[df["Conflit_Zone_Rouge"] == "CONFLIT PARTIELS"]
     if not conflits.empty:
         lines.append("🚨 <b>CONFLITS PARTIELS À RÉGLER :</b>")
         for _, r in conflits.iterrows():
-            lines.append(f"• {r['Titre']} ({r['Priorité']}) — cible {r['Date_Cible']}")
+            j = f"J-{int(r['Jours_Avant_Cible'])}" if pd.notna(r["Jours_Avant_Cible"]) else "?"
+            lines.append(f"• {r['Titre']} ({r['Priorité']}) — <b>{j}</b> (cible {r['Date_Cible']})")
         lines.append("")
 
-    if not deadlines.empty:
-        lines.append("⏰ <b>DEADLINES (7 prochains jours) :</b>")
-        for _, r in deadlines.iterrows():
-            lines.append(f"• <b>{r['Titre']}</b> ({r['Date_Cible']}) → {r['Action_Suggérée']}")
+    # 2. Prochains événements (triés du plus proche au plus lointain)
+    a_venir = df[df["Jours_Avant_Cible"].notna() & (df["Jours_Avant_Cible"] >= 0)].sort_values("Jours_Avant_Cible")
+    if not a_venir.empty:
+        lines.append("⏳ <b>PROCHAINS ÉVÉNEMENTS (Compte à rebours) :</b>")
+        for _, r in a_venir.head(8).iterrows():
+            j_cible = int(r["Jours_Avant_Cible"])
+            j_prepa = int(r["Jours_Avant_Prepa"]) if pd.notna(r["Jours_Avant_Prepa"]) else None
+            
+            info_prepa = ""
+            if j_prepa is not None:
+                if j_prepa > 0:
+                    info_prepa = f" | prépa dans {j_prepa}j"
+                else:
+                    info_prepa = " | <b>prépa EN COURS</b>"
+
+            lines.append(f"• <b>J-{j_cible}</b> : {r['Titre']} ({r['Priorité']}){info_prepa}\n   → {r['Action_Suggérée']}")
         lines.append("")
 
-    if not prepa_start.empty:
-        lines.append("🚀 <b>À DÉMARRER CETTE SEMAINE :</b>")
-        for _, r in prepa_start.iterrows():
-            lines.append(f"• {r['Titre']} (début prépa {r['Date_Début_Prépa']}) → {r['Action_Suggérée']}")
-        lines.append("")
-
-    if deadlines.empty and prepa_start.empty and conflits.empty:
-        lines.append("✅ Aucune urgence dans les 7 prochains jours. Concentre-toi sur tes UE clés.")
+    if conflits.empty and a_venir.empty:
+        lines.append("✅ Aucun événement à venir enregistré.")
 
     send_telegram("\n".join(lines))
 
 if __name__ == "__main__":
     main()
+
