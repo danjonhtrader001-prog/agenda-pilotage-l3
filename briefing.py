@@ -1,62 +1,70 @@
-import json
 import os
+import pandas as pd
+import requests
 from datetime import datetime
-import feedparser
-import gspread
-from google.oauth2.service_account import Credentials
 
-# Configuration depuis les GitHub Secrets
-SHEET_ID = os.environ["GOOGLE_SHEET_ID"].strip()
-CREDS_JSON = json.loads(os.environ["GOOGLE_SERVICE_ACCOUNT_JSON"])
+SHEET_CSV_URL = os.environ["SHEET_CSV_URL"]
+TELEGRAM_TOKEN = os.environ["TELEGRAM_TOKEN"]
+TELEGRAM_CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
 
-# Flux RSS à surveiller
-SOURCES = [
-    ("Quant / Finance", "https://news.google.com/rss/search?q=quantitative+finance+internship+OR+stage+quant+when:7d&hl=en-US&gl=US&ceid=US:en"),
-    ("Compétitions", "https://news.google.com/rss/search?q=kaggle+competition+finance+OR+quant+when:7d&hl=en-US&gl=US&ceid=US:en"),
-    ("Aides Étudiantes", "https://news.google.com/rss/search?q=distribution+alimentaire+étudiants+paris+OR+crous+when:7d&hl=fr&gl=FR&ceid=FR:fr"),
-]
-
-SCOPES = [
-    "https://www.googleapis.com/auth/spreadsheets",
-    "https://www.googleapis.com/auth/drive",
-]
-
-def get_worksheet():
-    creds = Credentials.from_service_account_info(CREDS_JSON, scopes=SCOPES)
-    print("Email utilisé :", creds.service_account_email)
-    print("Longueur de SHEET_ID :", len(SHEET_ID))
-    print("SHEET_ID exact (entre crochets) :", f"[{SHEET_ID}]")
-    client = gspread.authorize(creds)
-    sheet = client.open_by_key(SHEET_ID)
-    return sheet.worksheet("Veille_Entrante")
+def send_telegram(message: str):
+    url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
+    payload = {
+        "chat_id": TELEGRAM_CHAT_ID,
+        "text": message,
+        "parse_mode": "HTML"
+    }
+    resp = requests.post(url, json=payload, timeout=15)
+    resp.raise_for_status()
 
 def main():
-    ws = get_worksheet()
-    existing_values = ws.get_all_values()
+    df = pd.read_csv(SHEET_CSV_URL)
+    df = df.dropna(subset=["Titre"])
+    df = df[~df["Statut"].isin(["Terminé", "Annulé"])]
 
-    if not existing_values:
-        ws.append_row(["Date_Détection", "Catégorie", "Titre", "Lien", "Statut"])
-        existing_links = set()
-    else:
-        existing_links = {row[3] for row in existing_values[1:] if len(row) > 3}
+    today = datetime.now().date()
 
-    today = datetime.now().strftime("%Y-%m-%d")
-    new_rows = []
+    df["Date_Cible"] = pd.to_datetime(df["Date_Cible"], errors="coerce").dt.date
+    df["Date_Début_Prépa"] = pd.to_datetime(df["Date_Début_Prépa"], errors="coerce").dt.date
 
-    for categorie, url in SOURCES:
-        feed = feedparser.parse(url)
-        for entry in feed.entries[:5]:
-            link = entry.get("link", "").strip()
-            title = entry.get("title", "").strip()
-            if link and link not in existing_links:
-                new_rows.append([today, categorie, title, link, "À trier"])
-                existing_links.add(link)
+    df["Jours_Avant_Cible"] = df["Date_Cible"].apply(
+        lambda d: (d - today).days if pd.notna(d) else None
+    )
+    df["Jours_Avant_Prepa"] = df["Date_Début_Prépa"].apply(
+        lambda d: (d - today).days if pd.notna(d) else None
+    )
 
-    if new_rows:
-        ws.append_rows(new_rows)
-        print(f"{len(new_rows)} nouvel(le)s opportunité(s) ajoutée(s) dans Veille_Entrante.")
-    else:
-        print("Aucune nouvelle opportunité aujourd'hui.")
+    lines = [f"<b>📅 Briefing Agenda — {today.strftime('%d/%m/%Y')}</b>\n"]
+
+    conflits = df[df["Conflit_Zone_Rouge"] == "CONFLIT PARTIELS"]
+    if not conflits.empty:
+        lines.append("🚨 <b>CONFLITS PARTIELS À RÉGLER :</b>")
+        for _, r in conflits.iterrows():
+            j = f"J-{int(r['Jours_Avant_Cible'])}" if pd.notna(r["Jours_Avant_Cible"]) else "?"
+            lines.append(f"• {r['Titre']} ({r['Priorité']}) — <b>{j}</b> (cible {r['Date_Cible']})")
+        lines.append("")
+
+    a_venir = df[df["Jours_Avant_Cible"].notna() & (df["Jours_Avant_Cible"] >= 0)].sort_values("Jours_Avant_Cible")
+    if not a_venir.empty:
+        lines.append("⏳ <b>PROCHAINS ÉVÉNEMENTS (Compte à rebours) :</b>")
+        for _, r in a_venir.head(8).iterrows():
+            j_cible = int(r["Jours_Avant_Cible"])
+            j_prepa = int(r["Jours_Avant_Prepa"]) if pd.notna(r["Jours_Avant_Prepa"]) else None
+
+            info_prepa = ""
+            if j_prepa is not None:
+                if j_prepa > 0:
+                    info_prepa = f" | prépa dans {j_prepa}j"
+                else:
+                    info_prepa = " | <b>prépa EN COURS</b>"
+
+            lines.append(f"• <b>J-{j_cible}</b> : {r['Titre']} ({r['Priorité']}){info_prepa}\n   → {r['Action_Suggérée']}")
+        lines.append("")
+
+    if conflits.empty and a_venir.empty:
+        lines.append("✅ Aucun événement à venir enregistré.")
+
+    send_telegram("\n".join(lines))
 
 if __name__ == "__main__":
     main()
